@@ -9,6 +9,7 @@ export type MessageMergeContext = {
   rsvpLink?: string;
   enneagramLink?: string;
   potluckLink?: string;
+  giftLink?: string;
 };
 
 export const MESSAGE_MERGE_FIELDS = [
@@ -23,6 +24,7 @@ export const MESSAGE_MERGE_FIELDS = [
   '{rsvpLink}',
   '{enneagramLink}',
   '{potluckLink}',
+  '{giftLink}',
 ] as const;
 
 /** "June, 06, 2026" from YYYY-MM-DD (local calendar date). */
@@ -100,6 +102,7 @@ export function mergeMessageTemplate(
     rsvpLink: ctx.rsvpLink?.trim() || '',
     enneagramLink: ctx.enneagramLink?.trim() || '',
     potluckLink: ctx.potluckLink?.trim() || '',
+    giftLink: ctx.giftLink?.trim() || '',
   };
 
   return template.replace(/\{(\w+)\}/g, (match, key: string) => {
@@ -127,6 +130,7 @@ export function buildMessageMergeContext(params: {
   const baseUrl = inviteUrl.replace(/\/$/, '');
   const enneagramLink = baseUrl ? `${baseUrl}/enneagram` : '';
   const potluckLink = baseUrl ? `${baseUrl}/potluck` : '';
+  const giftLink = baseUrl ? `${baseUrl}/gifts` : '';
   return {
     name: params.name,
     eventName: params.event?.name,
@@ -138,5 +142,6 @@ export function buildMessageMergeContext(params: {
     rsvpLink: inviteUrl,
     enneagramLink,
     potluckLink,
+    giftLink,
   };
 }
