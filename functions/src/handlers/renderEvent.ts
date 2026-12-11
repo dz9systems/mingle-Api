@@ -108,7 +108,14 @@ export async function handleRenderEvent(req: Request, res: Response): Promise<vo
     return;
   }
 
-  const slug = parseEventSlug(req.path || '/');
+  const path = req.path || '/';
+  if (path.length > 1 && path.endsWith('/')) {
+    const query = req.url?.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+    res.redirect(301, `${path.replace(/\/+$/, '')}${query}`);
+    return;
+  }
+
+  const slug = parseEventSlug(path);
   if (!slug) {
     res.status(404).send('not_found');
     return;

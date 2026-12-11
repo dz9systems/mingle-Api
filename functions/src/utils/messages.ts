@@ -43,16 +43,17 @@ function appendRsvpLinkIfMissing(body: string, inviteUrl: string): string {
 }
 
 /**
- * iOS Messages leaves the last character of a URL out of the link when that
- * URL is the last thing on a line. A trailing space keeps the letter in the link.
+ * iOS Messages drops the last character of a wrapped URL from the tappable
+ * link, and it trims a trailing space before doing that. A final slash is the
+ * character that gets dropped, so the real address stays in the link. If the
+ * slash is kept, it is still a valid path.
  */
 export function preserveSmsUrlEndings(body: string): string {
   return body.replace(/https?:\/\/[^\s<>]+/g, (url, offset: number, full: string) => {
-    const next = full.charAt(offset + url.length);
-    if (next === '' || next === '\n' || next === '\r') {
-      return `${url} `;
-    }
-    return url;
+    const rest = full.slice(offset + url.length);
+    const atLineEnd = /^[ \t]*(?:\r?\n|$)/.test(rest);
+    if (!atLineEnd || url.endsWith('/')) return url;
+    return `${url}/`;
   });
 }
 
