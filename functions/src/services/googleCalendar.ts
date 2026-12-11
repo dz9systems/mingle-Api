@@ -184,10 +184,28 @@ type CalendarAttendee = {
   comment?: string | null;
   additionalGuests?: number | null;
   organizer?: boolean | null;
+  self?: boolean | null;
+  resource?: boolean | null;
+  id?: string | null;
+};
+
+type CalendarBoundary = {
+  date?: string | null;
+  dateTime?: string | null;
+  timeZone?: string | null;
 };
 
 function attendeeEmail(email?: string | null): string {
   return (email || '').trim().toLowerCase();
+}
+
+function copyAttendee(attendee: CalendarAttendee, displayName?: string): CalendarAttendee {
+  const copy: CalendarAttendee = { ...attendee, email: attendee.email?.trim() || undefined };
+  delete copy.self;
+  if (displayName) {
+    copy.displayName = displayName;
+  }
+  return copy;
 }
 
 /**
@@ -222,15 +240,9 @@ function buildAttendees(
       continue;
     }
 
-    attendees.push({
-      email: prior.email?.trim() || email,
-      displayName,
-      responseStatus: prior.responseStatus || undefined,
-      optional: prior.optional ?? undefined,
-      comment: prior.comment || undefined,
-      additionalGuests:
-        typeof prior.additionalGuests === 'number' ? prior.additionalGuests : undefined,
-    });
+    // Keep Google's attendee record, especially responseStatus. Rebuilding the
+    // person from email alone makes Calendar treat them as a new guest.
+    attendees.push(copyAttendee(prior, displayName));
   }
 
   // The connected Google account is often on the guest list as the organizer.
@@ -240,14 +252,21 @@ function buildAttendees(
     const email = attendeeEmail(attendee.email);
     if (!email || seen.has(email)) continue;
     seen.add(email);
-    attendees.push({
-      email: attendee.email?.trim() || email,
-      displayName: attendee.displayName || undefined,
-      responseStatus: attendee.responseStatus || undefined,
-    });
+    attendees.push(copyAttendee(attendee));
   }
 
   return attendees;
+}
+
+function boundaryMatches(existing: CalendarBoundary | undefined, next: CalendarBoundary): boolean {
+  if (!existing) return false;
+  if (next.date || existing.date) {
+    return !!next.date && existing.date === next.date && !next.dateTime && !existing.dateTime;
+  }
+  if (!existing.dateTime || !next.dateTime) return false;
+  if (existing.dateTime.slice(0, 19) !== next.dateTime) return false;
+  if (existing.timeZone && next.timeZone && existing.timeZone !== next.timeZone) return false;
+  return true;
 }
 
 function isGoogleNotFound(error: unknown): boolean {
@@ -317,13 +336,24 @@ export async function syncEventToGoogleCalendar(params: {
         calendarId: integration.calendarId,
         eventId: existingLink.googleEventId,
       });
+      if (existing.data.attendeesOmitted) {
+        throw new Error('calendar_attendees_omitted');
+      }
       const attendees = buildAttendees(invitees, existing.data.attendees);
+      const start = boundaryMatches(existing.data.start, requestBodyBase.start)
+        ? existing.data.start
+        : requestBodyBase.start;
+      const end = boundaryMatches(existing.data.end, requestBodyBase.end)
+        ? existing.data.end
+        : requestBodyBase.end;
       const updated = await calendar.events.patch({
         calendarId: integration.calendarId,
         eventId: existingLink.googleEventId,
         sendUpdates,
         requestBody: {
           ...requestBodyBase,
+          start,
+          end,
           attendees,
         },
       });
