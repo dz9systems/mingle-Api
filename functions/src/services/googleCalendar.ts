@@ -176,6 +176,95 @@ function buildEventDescription(inviteUrl?: string, description?: string): string
   return parts.join('\n\n');
 }
 
+type CalendarAttendee = {
+  email?: string | null;
+  displayName?: string | null;
+  responseStatus?: string | null;
+  optional?: boolean | null;
+  comment?: string | null;
+  additionalGuests?: number | null;
+  organizer?: boolean | null;
+};
+
+function attendeeEmail(email?: string | null): string {
+  return (email || '').trim().toLowerCase();
+}
+
+/**
+ * Google replaces the whole attendee list on update. Leaving off responseStatus
+ * resets every guest to "needsAction", so people who already replied must RSVP again.
+ * Copy the previous response for anyone still on the invite.
+ */
+function buildAttendees(
+  invitees: Invitee[],
+  existingAttendees?: CalendarAttendee[] | null
+): CalendarAttendee[] {
+  const existingByEmail = new Map<string, CalendarAttendee>();
+  for (const attendee of existingAttendees || []) {
+    const email = attendeeEmail(attendee.email);
+    if (email) {
+      existingByEmail.set(email, attendee);
+    }
+  }
+
+  const seen = new Set<string>();
+  const attendees: CalendarAttendee[] = [];
+
+  for (const inv of invitees) {
+    const email = attendeeEmail(inv.email);
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+
+    const prior = existingByEmail.get(email);
+    const displayName = inv.name?.trim() || prior?.displayName?.trim() || undefined;
+    if (!prior) {
+      attendees.push({ email, displayName });
+      continue;
+    }
+
+    attendees.push({
+      email: prior.email?.trim() || email,
+      displayName,
+      responseStatus: prior.responseStatus || undefined,
+      optional: prior.optional ?? undefined,
+      comment: prior.comment || undefined,
+      additionalGuests:
+        typeof prior.additionalGuests === 'number' ? prior.additionalGuests : undefined,
+    });
+  }
+
+  // The connected Google account is often on the guest list as the organizer.
+  // Keep that entry so an update does not drop the owner from their own event.
+  for (const attendee of existingAttendees || []) {
+    if (!attendee.organizer) continue;
+    const email = attendeeEmail(attendee.email);
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    attendees.push({
+      email: attendee.email?.trim() || email,
+      displayName: attendee.displayName || undefined,
+      responseStatus: attendee.responseStatus || undefined,
+    });
+  }
+
+  return attendees;
+}
+
+function isGoogleNotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { code?: number | string; response?: { status?: number } };
+  const code = err.code;
+  const status = err.response?.status;
+  return (
+    code === 404 ||
+    code === 410 ||
+    code === '404' ||
+    code === '410' ||
+    status === 404 ||
+    status === 410
+  );
+}
+
 export async function syncEventToGoogleCalendar(params: {
   uid: string;
   eventSlug: string;
@@ -189,14 +278,8 @@ export async function syncEventToGoogleCalendar(params: {
 
   const event = eventSnap.data()!;
   const invitees: Invitee[] = Array.isArray(event.invitees) ? event.invitees : [];
-  const attendees = invitees
-    .filter((inv) => inv.email?.trim())
-    .map((inv) => ({
-      email: inv.email!.trim().toLowerCase(),
-      displayName: inv.name?.trim() || undefined,
-    }));
-
-  if (attendees.length === 0) {
+  const guestAttendees = buildAttendees(invitees);
+  if (guestAttendees.length === 0) {
     return { ok: false, attendeeCount: 0, message: 'no_guest_emails' };
   }
 
@@ -214,34 +297,52 @@ export async function syncEventToGoogleCalendar(params: {
       ? event.inviteUrl
       : `${getFrontendUrl()}/e/${eventSlug}`;
 
-  const requestBody = {
+  const requestBodyBase = {
     summary: event.name || 'Mingle event',
     location: event.location || undefined,
     description: buildEventDescription(inviteUrl, event.description),
     start,
     end,
-    attendees,
   };
 
   const linkSnap = await calendarEventRef(eventSlug).get();
   const existingLink = linkSnap.exists ? (linkSnap.data() as CalendarEventLink) : null;
   const sendUpdates = sendInvites ? 'all' : 'none';
 
-  let googleEventId: string;
+  let googleEventId = '';
 
   if (existingLink?.googleEventId) {
-    const updated = await calendar.events.patch({
-      calendarId: integration.calendarId,
-      eventId: existingLink.googleEventId,
-      sendUpdates,
-      requestBody,
-    });
-    googleEventId = updated.data.id || existingLink.googleEventId;
-  } else {
+    try {
+      const existing = await calendar.events.get({
+        calendarId: integration.calendarId,
+        eventId: existingLink.googleEventId,
+      });
+      const attendees = buildAttendees(invitees, existing.data.attendees);
+      const updated = await calendar.events.patch({
+        calendarId: integration.calendarId,
+        eventId: existingLink.googleEventId,
+        sendUpdates,
+        requestBody: {
+          ...requestBodyBase,
+          attendees,
+        },
+      });
+      googleEventId = updated.data.id || existingLink.googleEventId;
+    } catch (error) {
+      if (!isGoogleNotFound(error)) {
+        throw error;
+      }
+    }
+  }
+
+  if (!googleEventId) {
     const created = await calendar.events.insert({
       calendarId: integration.calendarId,
       sendUpdates,
-      requestBody,
+      requestBody: {
+        ...requestBodyBase,
+        attendees: guestAttendees,
+      },
     });
     googleEventId = created.data.id || '';
     if (!googleEventId) {
@@ -253,12 +354,12 @@ export async function syncEventToGoogleCalendar(params: {
     googleEventId,
     hostUid: uid,
     lastSyncedAt: Date.now(),
-    attendeeCount: attendees.length,
+    attendeeCount: guestAttendees.length,
   } satisfies CalendarEventLink);
 
   return {
     ok: true,
     googleEventId,
-    attendeeCount: attendees.length,
+    attendeeCount: guestAttendees.length,
   };
 }
