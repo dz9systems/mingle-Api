@@ -42,6 +42,20 @@ function appendRsvpLinkIfMissing(body: string, inviteUrl: string): string {
   return `${body}${separator}RSVP: ${inviteUrl}`;
 }
 
+/**
+ * iOS Messages leaves the last character of a URL out of the link when that
+ * URL is the last thing on a line. A trailing space keeps the letter in the link.
+ */
+export function preserveSmsUrlEndings(body: string): string {
+  return body.replace(/https?:\/\/[^\s<>]+/g, (url, offset: number, full: string) => {
+    const next = full.charAt(offset + url.length);
+    if (next === '' || next === '\n' || next === '\r') {
+      return `${url} `;
+    }
+    return url;
+  });
+}
+
 export function defaultInviteMessage(params: MessageParams): string {
   const { event, channel } = params;
 
@@ -85,11 +99,14 @@ export function resolveMessageBody(params: MessageParams): string {
   if (trimmed) {
     const merged = mergeMessageTemplate(trimmed, mergeContextFromParams(params));
     if (params.channel === 'sms') {
-      return appendRsvpLinkIfMissing(merged, params.event.inviteUrl);
+      return preserveSmsUrlEndings(
+        appendRsvpLinkIfMissing(merged, params.event.inviteUrl),
+      );
     }
     return merged;
   }
-  return defaultInviteMessage(params);
+  const message = defaultInviteMessage(params);
+  return params.channel === 'sms' ? preserveSmsUrlEndings(message) : message;
 }
 
 export function buildEmailHtml(params: {
